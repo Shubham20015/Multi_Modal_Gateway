@@ -1,0 +1,60 @@
+# Seed pricing for the static pricing table (GW-105).
+#
+# Prices are USD per 1M tokens unless the field says otherwise. effective_from
+# is an ISO-8601 timestamp; a lookup returns the latest price not after the
+# requested time. Keep historical entries: they are append-only.
+#
+# Canonical model ids match config/models.yaml; aliases are included as keys so
+# callers may price either the id or the alias.
+models:
+  gpt-4o: &gpt_4o
+    - effective_from: "2024-05-13T00:00:00Z"
+      input_per_1m: "5.00"
+      output_per_1m: "15.00"
+      cached_input_per_1m: "2.50"
+    - effective_from: "2024-08-12T00:00:00Z"
+      input_per_1m: "2.50"
+      output_per_1m: "10.00"
+      cached_input_per_1m: "1.25"
+  gpt-4o-latest: *gpt_4o
+
+  gpt-4o-mini:
+    - effective_from: "2024-07-18T00:00:00Z"
+      input_per_1m: "0.15"
+      output_per_1m: "0.60"
+      cached_input_per_1m: "0.075"
+
+  claude-3-5-sonnet-20241022: &claude_sonnet
+    - effective_from: "2024-10-22T00:00:00Z"
+      input_per_1m: "3.00"
+      output_per_1m: "15.00"
+      cached_input_per_1m: "0.30"
+  claude-sonnet: *claude_sonnet
+
+  claude-3-5-haiku-20241022: &claude_haiku
+    - effective_from: "2024-11-04T00:00:00Z"
+      input_per_1m: "0.80"
+      output_per_1m: "4.00"
+      cached_input_per_1m: "0.08"
+  claude-haiku: *claude_haiku
+
+  gemini-2.0-flash: &gemini_flash
+    - effective_from: "2024-12-11T00:00:00Z"
+      input_per_1m: "0.10"
+      output_per_1m: "0.40"
+      cached_input_per_1m: "0.025"
+  gemini-flash: *gemini_flash
+
+  gemini-1.5-pro: &gemini_pro
+    - effective_from: "2024-09-24T00:00:00Z"
+      input_per_1m: "1.25"
+      output_per_1m: "5.00"
+      cached_input_per_1m: "0.3125"
+  gemini-pro: *gemini_pro
+
+  # Modality-priced example: token prices plus per-second audio.
+  gpt-4o-audio-preview:
+    - effective_from: "2024-10-01T00:00:00Z"
+      input_per_1m: "2.50"
+      output_per_1m: "10.00"
+      per_audio_second_usd: "0.0001"

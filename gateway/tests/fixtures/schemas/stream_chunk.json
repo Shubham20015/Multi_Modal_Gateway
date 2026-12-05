@@ -1,0 +1,22 @@
+{
+  "id": "resp_abc123",
+  "model_used": "gpt-4o-mini",
+  "provider": "openai",
+  "delta": [
+    {
+      "type": "text",
+      "text": "Hel"
+    }
+  ],
+  "finish_reason": null,
+  "usage": {
+    "input_tokens": 10,
+    "output_tokens": 1
+  },
+  "cost": {
+    "input_usd": "0.0001",
+    "output_usd": "0.0002",
+    "total_usd": "0.0003"
+  },
+  "fallback_trace": []
+}

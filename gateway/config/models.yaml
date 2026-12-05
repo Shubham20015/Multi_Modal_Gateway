@@ -1,0 +1,54 @@
+# Static model catalogue used by the gateway router.
+#
+# `id` is the canonical gateway-facing name. `alias` is optional and resolves
+# to the same model (aliases must be unique across enabled models).
+# `upstream_name` is what the provider adapter sends on the wire.
+models:
+  - id: gpt-4o
+    alias: gpt-4o-latest
+    provider: openai
+    upstream_name: gpt-4o
+    capabilities: [vision, tools, json_mode, streaming]
+    input_modalities: [text, image]
+    context_window: 128000
+    max_output_tokens: 16384
+    enabled: true
+
+  - id: gpt-4o-mini
+    provider: openai
+    upstream_name: gpt-4o-mini
+    capabilities: [tools, json_mode, streaming]
+    input_modalities: [text, image]
+    context_window: 128000
+    max_output_tokens: 16384
+    enabled: true
+
+  - id: claude-3-5-sonnet-20241022
+    alias: claude-sonnet
+    provider: anthropic
+    upstream_name: claude-3-5-sonnet-20241022
+    capabilities: [vision, tools, streaming]
+    input_modalities: [text, image]
+    context_window: 200000
+    max_output_tokens: 8192
+    enabled: true
+
+  - id: claude-3-5-haiku-20241022
+    alias: claude-haiku
+    provider: anthropic
+    upstream_name: claude-3-5-haiku-20241022
+    capabilities: [tools, streaming]
+    input_modalities: [text]
+    context_window: 200000
+    max_output_tokens: 8192
+    enabled: true
+
+  - id: gemini-2.0-flash
+    alias: gemini-flash
+    provider: gemini
+    upstream_name: gemini-2.0-flash
+    capabilities: [vision, audio, tools, json_mode, streaming]
+    input_modalities: [text, image, audio]
+    context_window: 1048576
+    max_output_tokens: 8192
+    enabled: true

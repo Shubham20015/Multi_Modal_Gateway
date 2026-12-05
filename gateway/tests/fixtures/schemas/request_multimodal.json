@@ -1,0 +1,47 @@
+{
+  "model": "auto",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Describe these inputs."
+        },
+        {
+          "type": "image_url",
+          "url": "https://example.com/cat.png",
+          "detail": "high"
+        },
+        {
+          "type": "image_base64",
+          "media_type": "image/png",
+          "data": "iVBORw0KGgoAAAANSUhEUg=="
+        },
+        {
+          "type": "audio",
+          "media_type": "audio/wav",
+          "data": "UklGRiQAAABXQVZFZm10IBAAAAABAAEA"
+        }
+      ]
+    }
+  ],
+  "routing": {
+    "strategy": "cheapest",
+    "fallbacks": ["gpt-4o-mini", "claude-3-haiku"],
+    "max_cost_usd": "0.05",
+    "timeout_s": 30.0,
+    "allow_providers": ["openai", "anthropic"],
+    "deny_providers": ["legacy"]
+  },
+  "params": {
+    "temperature": 0.7,
+    "top_p": 0.9,
+    "max_tokens": 512,
+    "stop": ["\n\n"],
+    "seed": 42,
+    "response_format": "json"
+  },
+  "stream": true,
+  "request_id": "req_123"
+}

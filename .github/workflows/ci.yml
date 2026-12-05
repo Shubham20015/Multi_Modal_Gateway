@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: gateway
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.12"
+
+      - name: Install dependencies
+        run: uv sync --all-groups --frozen
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Format check
+        run: uv run ruff format --check .
+
+      - name: Type check
+        run: uv run mypy app
+
+      - name: Test
+        run: uv run pytest
+
+  # GitHub Actions has no per-job `paths:` filter, so this job is path-gated
+  # with paths-filter instead. The workflow-level triggers stay unchanged,
+  # which keeps the existing `checks` and `docker` jobs running for every
+  # push and pull request.
+  contract:
+    name: Contract (adapter changes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect adapter or contract changes
+        id: changed
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            adapters:
+              - 'gateway/app/providers/**'
+              - 'gateway/tests/contract/**'
+              - 'gateway/tests/fixtures/providers/**'
+              - 'gateway/tests/conftest.py'
+              - 'gateway/pyproject.toml'
+              - 'gateway/uv.lock'
+              - '.github/workflows/ci.yml'
+
+      - name: Install uv
+        if: steps.changed.outputs.adapters == 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.12"
+
+      - name: Install dependencies
+        if: steps.changed.outputs.adapters == 'true'
+        run: uv sync --all-groups --frozen
+
+      - name: Run adapter contract suite
+        if: steps.changed.outputs.adapters == 'true'
+        run: uv run pytest tests/contract -q
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare env
+        run: |
+          cp .env.example .env
+          master="$(openssl rand -base64 32 | tr '+/' '-_')"
+          admin="$(openssl rand -hex 24)"
+          sed -i "s|^MASTER_ENCRYPTION_KEY=.*|MASTER_ENCRYPTION_KEY=${master}|" .env
+          sed -i "s|^ADMIN_BOOTSTRAP_KEY=.*|ADMIN_BOOTSTRAP_KEY=${admin}|" .env
+
+      - name: Start stack
+        run: docker compose up -d --build --wait
+
+      - name: Smoke test
+        run: curl -fsS http://127.0.0.1:8000/health
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v

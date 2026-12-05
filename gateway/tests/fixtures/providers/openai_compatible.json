@@ -1,0 +1,21 @@
+{
+  "id": "chatcmpl-contract-compatible",
+  "object": "chat.completion",
+  "created": 1700000000,
+  "model": "llama-3.1-70b-versatile",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Contract suite says hello from an OpenAI-compatible server."
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 17,
+    "completion_tokens": 6,
+    "total_tokens": 23
+  }
+}

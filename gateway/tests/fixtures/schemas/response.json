@@ -1,0 +1,44 @@
+{
+  "id": "resp_abc123",
+  "model_used": "gpt-4o-mini",
+  "provider": "openai",
+  "output": [
+    {
+      "type": "text",
+      "text": "Here is the answer."
+    },
+    {
+      "type": "image_url",
+      "url": "https://example.com/generated.png",
+      "detail": "auto"
+    }
+  ],
+  "usage": {
+    "input_tokens": 120,
+    "output_tokens": 45,
+    "cached_input_tokens": 20,
+    "reasoning_tokens": 0
+  },
+  "cost": {
+    "input_usd": "0.0018",
+    "output_usd": "0.0027",
+    "total_usd": "0.0045"
+  },
+  "latency_ms": 850,
+  "fallback_trace": [
+    {
+      "model": "gpt-4o",
+      "provider": "openai",
+      "status": "failed",
+      "error_code": "rate_limited",
+      "latency_ms": 120
+    },
+    {
+      "model": "gpt-4o-mini",
+      "provider": "openai",
+      "status": "success",
+      "latency_ms": 730
+    }
+  ],
+  "finish_reason": "stop"
+}

@@ -1,0 +1,50 @@
+# BMAD install (local only)
+.agents/
+_bmad/
+_bmad-output/
+skills-lock.json
+
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+
+# Python build artifacts
+__pycache__/
+*.py[cod]
+*.egg
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Tool caches and test output
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+*.log
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# OS and editor metadata
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.classpath
+.project
+.settings/
+*.swp

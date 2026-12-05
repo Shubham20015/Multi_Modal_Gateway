@@ -1,0 +1,19 @@
+{
+  "code": "upstream_timeout",
+  "message": "All providers timed out.",
+  "request_id": "req_123",
+  "fallback_trace": [
+    {
+      "model": "gpt-4o",
+      "provider": "openai",
+      "status": "failed",
+      "error_code": "timeout",
+      "latency_ms": 30000
+    },
+    {
+      "model": "claude-3-haiku",
+      "provider": "anthropic",
+      "status": "skipped"
+    }
+  ]
+}
