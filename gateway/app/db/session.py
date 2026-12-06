@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from functools import lru_cache
 from typing import Any
 
+from fastapi import Request
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -43,9 +44,15 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
     return create_session_factory(get_engine())
 
 
-async def get_session() -> AsyncIterator[AsyncSession]:
-    """FastAPI dependency yielding one session per request."""
-    async with get_session_factory()() as session:
+async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
+    """FastAPI dependency yielding one session per request.
+
+    The application lifespan installs a session factory on ``app.state`` so the
+    dependency uses the same engine as the rest of the wiring. Tests that never
+    run the lifespan fall back to the process-wide factory.
+    """
+    factory = getattr(request.app.state, "session_factory", None) or get_session_factory()
+    async with factory() as session:
         try:
             yield session
         except Exception:

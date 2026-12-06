@@ -188,6 +188,10 @@ class ProviderCredential(TimestampMixin, Base):
     last4: Mapped[str] = mapped_column(String(4), nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    validation_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_validated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     provider: Mapped[Provider] = relationship(back_populates="credentials")
 

@@ -79,6 +79,32 @@ make docker-up
 make docker-down   # to stop
 ```
 
+## API Endpoints
+
+Data plane (authenticated via API key):
+
+| Endpoint | Method | What it does |
+|----------|--------|--------------|
+| `/health` | GET | Health check — returns `{"status":"ok"}` when the gateway is up. |
+| `/v1/chat` | POST | Create a chat completion — authenticate, route to a model (with fallbacks), execute, log, and return a unified response. |
+| `/v1/models` | GET | List enabled models the caller may use, with current pricing. |
+
+Admin plane (requires admin API key):
+
+| Endpoint | Method | What it does |
+|----------|--------|--------------|
+| `/admin/models` | GET/POST | List or create catalog models. |
+| `/admin/models/{id}` | GET/PATCH/DELETE | Get, update, or delete a catalog model. |
+| `/admin/api-keys` | GET/POST | List or create API keys. |
+| `/admin/api-keys/{id}` | GET/POST/DELETE | Get, revoke, rotate, or delete an API key. |
+| `/admin/credentials` | GET/POST | List or create provider credentials. |
+| `/admin/credentials/{id}` | PATCH/DELETE/POST test | Update, delete, or test a credential. |
+| `/admin/providers` | GET/POST | List or create providers. |
+| `/admin/providers/{id}` | GET/PATCH/DELETE | Get, update, or delete a provider. |
+| `/admin/pricing` | GET/POST | Read or upsert model price history. |
+| `/admin/logs` | GET | Query request logs. |
+| `/admin/usage` | GET | Aggregate request usage. |
+
 ## Tests & Checks
 
 ```bash
