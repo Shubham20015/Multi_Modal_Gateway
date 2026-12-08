@@ -1,0 +1,43 @@
+groups:
+  - name: gateway
+    interval: 30s
+    rules:
+      - alert: GatewayHighErrorRate
+        expr: |
+          sum(rate(llm_requests_total{status!~"success|skipped"}[5m]))
+            /
+          clamp_min(sum(rate(llm_requests_total[5m])), 0.001)
+            > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway error rate above 5%"
+          description: "More than 5% of gateway requests failed over the last 10 minutes."
+
+      - alert: GatewayProviderCircuitOpen
+        expr: llm_circuit_state == 2
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Provider circuit {{ $labels.provider }} is open"
+          description: "The circuit breaker for {{ $labels.provider }} has been open for 5 minutes."
+
+      - alert: GatewayBudgetAlert
+        expr: increase(llm_budget_alerts_total[1h]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A gateway API key crossed its budget alert threshold"
+          description: "Budget alert threshold crossed for {{ $labels.period }} period(s)."
+
+      - alert: GatewayRateLimitDegraded
+        expr: increase(llm_rate_limit_degraded_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Rate limiting is running without Redis"
+          description: "Redis is unavailable; rate limits are failing open."

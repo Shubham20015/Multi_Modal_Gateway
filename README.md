@@ -40,8 +40,9 @@ Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), Docker (for Postgre
 ```bash
 cd gateway
 
-# 1. Install dependencies
+# 1. Install dependencies and enable the pre-commit hook
 make install
+make hooks
 
 # 2. Create .env and generate required secrets
 make env

@@ -3,6 +3,7 @@
 _bmad/
 _bmad-output/
 skills-lock.json
+gateway/loadtest/results/
 
 # Secrets and local environment files
 .env

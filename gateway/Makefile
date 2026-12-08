@@ -1,4 +1,7 @@
-.PHONY: install env dev test lint format typecheck check docker-up docker-down smoke
+.PHONY: hooks install env dev test lint format typecheck check docker-up docker-down smoke
+
+hooks:
+	git -C .. config core.hooksPath .githooks
 
 install:
 	uv sync --all-groups

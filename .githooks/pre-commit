@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Pre-commit credential scan.
+#
+# Scans the files staged for this commit with gateway/scripts/scan_secrets.py.
+# Enable the hook once per clone:
+#
+#     git config core.hooksPath .githooks
+#
+# Skip a single commit with `git commit --no-verify` when the finding is a
+# deliberate test sentinel that should be added to the scanner's ALLOWLIST.
+
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+scanner="$repo_root/gateway/scripts/scan_secrets.py"
+cd "$repo_root"
+
+staged=()
+while IFS= read -r -d '' path; do
+    [ -f "$path" ] && staged+=("$path")
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if [ "${#staged[@]}" -eq 0 ]; then
+    exit 0
+fi
+
+python3 "$scanner" "${staged[@]}"

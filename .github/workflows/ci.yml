@@ -111,3 +111,37 @@ jobs:
       - name: Stop stack
         if: always()
         run: docker compose down -v
+
+  loadtest-smoke:
+    name: Load test smoke
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare env
+        run: |
+          cp .env.example .env
+          master="$(openssl rand -base64 32 | tr '+/' '-_')"
+          admin="$(openssl rand -hex 24)"
+          sed -i "s|^MASTER_ENCRYPTION_KEY=.*|MASTER_ENCRYPTION_KEY=${master}|" .env
+          sed -i "s|^ADMIN_BOOTSTRAP_KEY=.*|ADMIN_BOOTSTRAP_KEY=${admin}|" .env
+
+      - name: Start stack
+        run: docker compose up -d --build --wait
+
+      - name: Install k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Run k6 smoke
+        run: k6 run -e SMOKE=1 -e BASE_URL=http://127.0.0.1:8000 loadtest/k6.js
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v
+
