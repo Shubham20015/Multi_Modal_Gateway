@@ -49,15 +49,24 @@ def verify_api_key(
     stored_hash: str,
     secret: str | None = None,
 ) -> bool:
-    """Verify a plaintext API key against a stored hash in constant time."""
+    """Verify a plaintext API key against a stored hash in constant time.
+
+    ``secret`` may contain a comma-separated rotation list. Encryption uses the
+    first key, while verification accepts any listed key so rotating the master
+    key does not invalidate existing gateway keys.
+    """
     if not plaintext or not stored_hash:
         return False
     if stored_hash.startswith("sha256$"):
         return _verify_salted_hash(plaintext, stored_hash)
-    if not secret:
+    candidates = _secret_candidates(secret)
+    if not candidates:
         return False
-    expected = hash_api_key(plaintext, secret)
-    return hmac.compare_digest(expected, stored_hash)
+    matched = False
+    for candidate in candidates:
+        expected = hash_api_key(plaintext, candidate)
+        matched = hmac.compare_digest(expected, stored_hash) or matched
+    return matched
 
 
 def generate_api_key(secret: str | None = None) -> tuple[str, str, str]:
@@ -69,8 +78,18 @@ def generate_api_key(secret: str | None = None) -> tuple[str, str, str]:
     """
     plaintext = f"gw_{secrets.token_urlsafe(32)}"
     prefix = plaintext[:12]
-    hashed = _salted_hash(plaintext) if secret is None else hash_api_key(plaintext, secret)
+    if secret is None:
+        hashed = _salted_hash(plaintext)
+    else:
+        hashed = hash_api_key(plaintext, _secret_candidates(secret)[0])
     return plaintext, prefix, hashed
+
+
+def _secret_candidates(secret: str | None) -> list[str]:
+    """Return the non-empty keys in a comma-separated rotation list."""
+    if not secret:
+        return []
+    return [item.strip() for item in secret.split(",") if item.strip()]
 
 
 def _salted_hash(plaintext: str) -> str:

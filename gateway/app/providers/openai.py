@@ -8,7 +8,7 @@ ever placed in the ``Authorization`` header and never logged.
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
@@ -55,7 +55,7 @@ class OpenAIProvider(LLMProvider):
         req: UnifiedRequest,
         creds: Credentials,
         model: str,
-    ) -> AsyncIterator[StreamChunk]:
+    ) -> AsyncGenerator[StreamChunk, None]:
         """Stream normalized chunks from the provider's SSE response."""
         payload = self._payload(req, model, stream=True)
         headers = self._headers(creds)

@@ -11,10 +11,14 @@ import pytest
 from fastapi import FastAPI
 
 from app.api.deps import (
+    get_budget_manager,
     get_executor,
+    get_idempotency_store,
     get_model_registry,
     get_pricing_table,
+    get_rate_limiter,
     get_request_log_service,
+    get_response_cache,
     get_router,
 )
 from app.api.deps_auth import get_principal
@@ -22,8 +26,12 @@ from app.core.interfaces import Price, Principal
 from app.providers.base import Credentials
 from app.providers.errors import ContentFilterError, RateLimitError, ServerError
 from app.routing.router import Router
+from app.services.budget import BudgetDecision
+from app.services.cache import ResponseCache
 from app.services.executor import Executor
+from app.services.idempotency import IdempotencyOutcome
 from app.services.logging import RequestLogRecord
+from app.services.ratelimit import RateLimitDecision
 from tests.fakes.provider import FakeProvider, make_result
 from tests.fakes.services import (
     FakeCircuitBreaker,
@@ -42,6 +50,105 @@ class RecordingLogs:
 
     def enqueue(self, record: RequestLogRecord) -> None:
         self.records.append(record)
+
+
+@dataclass
+class RecordingBudget:
+    """Small budget double that makes endpoint settlement observable."""
+
+    allowed: bool = True
+    reservations: list[tuple[str, Decimal, Decimal | None]] = field(default_factory=list)
+    adjustments: list[tuple[str, Decimal]] = field(default_factory=list)
+    releases: list[tuple[str, Decimal]] = field(default_factory=list)
+
+    async def reserve(
+        self,
+        key_id: str,
+        estimate: Decimal,
+        *,
+        monthly_usd: Decimal | None = None,
+    ) -> BudgetDecision:
+        self.reservations.append((key_id, estimate, monthly_usd))
+        return BudgetDecision(
+            allowed=self.allowed,
+            reason=None if self.allowed else "budget_exceeded",
+        )
+
+    async def adjust(self, key_id: str, delta: Decimal) -> None:
+        self.adjustments.append((key_id, delta))
+
+    async def release(self, key_id: str, estimate: Decimal) -> None:
+        self.releases.append((key_id, estimate))
+
+
+@dataclass
+class RecordingRateLimiter:
+    """Rate limiter double returning one scripted decision."""
+
+    allowed: bool = True
+    calls: list[tuple[str, int | None, int | None, int]] = field(default_factory=list)
+
+    async def check(
+        self,
+        key_id: str,
+        *,
+        requests_per_minute: int | None,
+        tokens_per_minute: int | None,
+        estimated_tokens: int = 0,
+    ) -> RateLimitDecision:
+        self.calls.append((key_id, requests_per_minute, tokens_per_minute, estimated_tokens))
+        return RateLimitDecision(
+            allowed=self.allowed,
+            limit=requests_per_minute,
+            remaining=9 if self.allowed else 0,
+            reset_after_s=30,
+            retry_after_s=None if self.allowed else 12,
+            reason=None if self.allowed else "requests",
+        )
+
+
+@dataclass
+class MemoryIdempotency:
+    """Idempotency store double scoped exactly like the Redis implementation."""
+
+    entries: dict[tuple[str, str], tuple[str, dict[str, Any] | None]] = field(default_factory=dict)
+
+    async def begin(self, key_id: str, idempotency_key: str, body_hash: str) -> IdempotencyOutcome:
+        entry = self.entries.get((key_id, idempotency_key))
+        if entry is None:
+            self.entries[(key_id, idempotency_key)] = (body_hash, None)
+            return IdempotencyOutcome(state="new")
+        stored_hash, response = entry
+        if stored_hash != body_hash:
+            return IdempotencyOutcome(state="conflict")
+        if response is None:
+            return IdempotencyOutcome(state="in_progress")
+        return IdempotencyOutcome(state="replay", response=response)
+
+    async def complete(
+        self,
+        key_id: str,
+        idempotency_key: str,
+        body_hash: str,
+        response: dict[str, Any],
+    ) -> None:
+        self.entries[(key_id, idempotency_key)] = (body_hash, response)
+
+    async def abandon(self, key_id: str, idempotency_key: str) -> None:
+        self.entries.pop((key_id, idempotency_key), None)
+
+
+@dataclass
+class DictRedis:
+    """The tiny subset of the Redis client used by ``ResponseCache``."""
+
+    data: dict[str, Any] = field(default_factory=dict)
+
+    async def get(self, key: str) -> Any:
+        return self.data.get(key)
+
+    async def set(self, key: str, value: Any, ex: int | None = None) -> None:
+        self.data[key] = value
 
 
 def _price(input_price: str = "0.15", output_price: str = "0.60") -> Price:
@@ -66,6 +173,10 @@ def _install(
     provider: FakeProvider,
     principal: Principal | None = None,
     pricing: FakePricingTable | None = None,
+    budget: RecordingBudget | None = None,
+    rate_limiter: RecordingRateLimiter | None = None,
+    idempotency: MemoryIdempotency | None = None,
+    cache: ResponseCache | None = None,
 ) -> RecordingLogs:
     registry = FakeModelRegistry(models=models)
     table = pricing or FakePricingTable()
@@ -89,6 +200,10 @@ def _install(
     app.dependency_overrides[get_router] = lambda: router
     app.dependency_overrides[get_executor] = lambda: executor
     app.dependency_overrides[get_request_log_service] = lambda: logs
+    app.dependency_overrides[get_budget_manager] = lambda: budget
+    app.dependency_overrides[get_rate_limiter] = lambda: rate_limiter
+    app.dependency_overrides[get_idempotency_store] = lambda: idempotency
+    app.dependency_overrides[get_response_cache] = lambda: cache
     return logs
 
 
@@ -126,6 +241,151 @@ async def test_happy_path_headers_and_logging(app: FastAPI, client: Any) -> None
     assert len(logs.records) == 1
     assert logs.records[0].model_used == "cheap"
     assert logs.records[0].request_id == response.headers["X-Request-ID"]
+
+
+async def test_budget_is_reserved_then_settled_with_actual_cost(app: FastAPI, client: Any) -> None:
+    pricing = FakePricingTable()
+    pricing.add("only", _price())
+    provider = FakeProvider(results=[make_result("hello", input_tokens=10, output_tokens=5)])
+    budget = RecordingBudget()
+    _install(
+        app,
+        models=[model_info("only", provider="fake")],
+        provider=provider,
+        pricing=pricing,
+        principal=Principal(key_id="key-1", budget_usd=Decimal("1.00")),
+        budget=budget,
+    )
+
+    response = await client.post("/v1/chat", json=_text_body("only"))
+
+    assert response.status_code == 200, response.text
+    assert len(budget.reservations) == 1
+    assert budget.reservations[0][2] == Decimal("1.00")
+    assert len(budget.adjustments) == 1
+
+
+async def test_budget_exceeded_blocks_provider_call(app: FastAPI, client: Any) -> None:
+    pricing = FakePricingTable()
+    pricing.add("only", _price())
+    provider = FakeProvider(results=[make_result()])
+    budget = RecordingBudget(allowed=False)
+    _install(
+        app,
+        models=[model_info("only", provider="fake")],
+        provider=provider,
+        pricing=pricing,
+        budget=budget,
+    )
+
+    response = await client.post("/v1/chat", json=_text_body("only"))
+
+    assert response.status_code == 429
+    assert response.json()["code"] == "budget_exceeded"
+    assert provider.calls == []
+
+
+async def test_rate_limit_denial_returns_429_with_headers_and_skips_provider(
+    app: FastAPI, client: Any
+) -> None:
+    pricing = FakePricingTable()
+    pricing.add("only", _price())
+    provider = FakeProvider(results=[make_result()])
+    limiter = RecordingRateLimiter(allowed=False)
+    _install(
+        app,
+        models=[model_info("only", provider="fake")],
+        provider=provider,
+        pricing=pricing,
+        principal=Principal(key_id="key-1", requests_per_minute=10, tokens_per_minute=100),
+        rate_limiter=limiter,
+    )
+
+    response = await client.post("/v1/chat", json=_text_body("only"))
+
+    assert response.status_code == 429
+    assert response.json()["code"] == "rate_limited"
+    assert response.headers["X-RateLimit-Limit"] == "10"
+    assert response.headers["X-RateLimit-Remaining"] == "0"
+    assert response.headers["Retry-After"] == "12"
+    assert provider.calls == []
+
+
+async def test_rate_limit_headers_are_attached_to_success(app: FastAPI, client: Any) -> None:
+    pricing = FakePricingTable()
+    pricing.add("only", _price())
+    provider = FakeProvider(results=[make_result()])
+    _install(
+        app,
+        models=[model_info("only", provider="fake")],
+        provider=provider,
+        pricing=pricing,
+        principal=Principal(key_id="key-1", requests_per_minute=10, tokens_per_minute=100),
+        rate_limiter=RecordingRateLimiter(),
+    )
+
+    response = await client.post("/v1/chat", json=_text_body("only"))
+
+    assert response.status_code == 200, response.text
+    assert response.headers["X-RateLimit-Limit"] == "10"
+    assert response.headers["X-RateLimit-Remaining"] == "9"
+
+
+async def test_idempotency_replay_skips_the_provider(app: FastAPI, client: Any) -> None:
+    pricing = FakePricingTable()
+    pricing.add("only", _price())
+    provider = FakeProvider(results=[make_result("hello")])
+    _install(
+        app,
+        models=[model_info("only", provider="fake")],
+        provider=provider,
+        pricing=pricing,
+        idempotency=MemoryIdempotency(),
+    )
+    body = _text_body("only")
+    headers = {"Idempotency-Key": "retry-me"}
+
+    first = await client.post("/v1/chat", json=body, headers=headers)
+    second = await client.post("/v1/chat", json=body, headers=headers)
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert second.json() == first.json()
+    assert second.headers["X-Idempotency-Replayed"] == "true"
+    assert len(provider.calls) == 1
+
+    conflicting = await client.post(
+        "/v1/chat",
+        json=_text_body("auto"),
+        headers=headers,
+    )
+    assert conflicting.status_code == 409
+    assert conflicting.json()["code"] == "idempotency_conflict"
+
+
+async def test_cache_hit_is_marked_and_free(app: FastAPI, client: Any) -> None:
+    pricing = FakePricingTable()
+    pricing.add("only", _price())
+    provider = FakeProvider(results=[make_result("hello")])
+    _install(
+        app,
+        models=[model_info("only", provider="fake")],
+        provider=provider,
+        pricing=pricing,
+        cache=ResponseCache(DictRedis(), ttl_s=60),
+    )
+    body = _text_body("only")
+    body["params"] = {"temperature": 0}
+
+    first = await client.post("/v1/chat", json=body)
+    second = await client.post("/v1/chat", json=body)
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert second.headers["X-Gateway-Cached"] == "true"
+    assert second.json()["cached"] is True
+    assert Decimal(str(second.json()["cost"]["total_usd"])) == Decimal("0")
+    assert len(provider.calls) == 1
 
 
 async def test_unknown_model_returns_404(app: FastAPI, client: Any) -> None:

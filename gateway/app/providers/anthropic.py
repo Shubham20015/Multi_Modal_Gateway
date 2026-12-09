@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any, cast
 
 import httpx
@@ -129,7 +129,7 @@ class AnthropicProvider(LLMProvider):
         req: UnifiedRequest,
         creds: Credentials,
         model: str,
-    ) -> AsyncIterator[StreamChunk]:
+    ) -> AsyncGenerator[StreamChunk, None]:
         """Stream Messages API SSE events as unified chunks.
 
         Text deltas become chunks immediately; the final chunk carries the

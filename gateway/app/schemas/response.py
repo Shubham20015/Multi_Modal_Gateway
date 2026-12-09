@@ -36,6 +36,7 @@ class UnifiedResponse(BaseModel):
     latency_ms: int = Field(ge=0)
     fallback_trace: list[FallbackAttempt] = Field(default_factory=list)
     finish_reason: FinishReason
+    cached: bool = False
 
 
 class StreamChunk(BaseModel):

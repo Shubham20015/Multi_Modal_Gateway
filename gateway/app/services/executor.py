@@ -14,11 +14,12 @@ The executor never depends on metrics or logging directly: it emits
 from __future__ import annotations
 
 import asyncio
+import inspect
 import random
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from app.core.interfaces import (
@@ -46,8 +47,10 @@ from app.routing.strategies import Candidate
 from app.schemas import (
     Cost,
     FallbackAttempt,
+    FinishReason,
     ImageBase64Part,
     ImageUrlPart,
+    StreamChunk,
     UnifiedRequest,
     UnifiedResponse,
     Usage,
@@ -189,7 +192,7 @@ class Executor:
             model_id = candidate.model.id
             provider = candidate.provider
 
-            if self._breaker is not None and not self._breaker.allow(provider, model_id):
+            if not await self._breaker_allow(provider, model_id):
                 self._record_skip(request_id, candidate, index, trace, "circuit_open")
                 continue
 
@@ -216,7 +219,7 @@ class Executor:
                 started=started,
             )
             if result is not None:
-                return self._build_response(
+                return await self._build_response(
                     request=request,
                     request_id=request_id,
                     candidate=candidate,
@@ -226,6 +229,195 @@ class Executor:
                 )
 
             last_error = error
+            self._emit_fallback(request_id, candidates, index)
+
+        self._emit_completed(
+            request_id=request_id,
+            candidate=last_candidate,
+            status="failed",
+            latency_ms=self._elapsed_ms(started),
+            error_code=error_code_for(last_error) if last_error is not None else "all_failed",
+        )
+        raise AllCandidatesFailedError(trace, last_error)
+
+    async def stream(
+        self,
+        request: UnifiedRequest,
+        candidates: Sequence[Candidate],
+        principal: Principal,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        """Execute ``request`` against ``candidates``, yielding unified chunks.
+
+        Candidate order, credential resolution, circuit-breaker checks,
+        retries and fallback mirror :meth:`run`. The one difference is the
+        fallback boundary: a candidate may only fall back while it has yielded
+        no chunk at all. Once a chunk reached the caller the client has bytes,
+        so a later failure is raised instead of switching providers.
+
+        The final chunk always carries ``usage``, ``cost``, ``model_used``,
+        ``provider`` and the complete ``fallback_trace``. Closing the generator
+        (for example on client disconnect) closes the upstream stream too.
+        """
+        if not candidates:
+            raise AllCandidatesFailedError([], message="no candidates to execute")
+
+        request_id = request.request_id or uuid4().hex
+        trace: list[FallbackAttempt] = []
+        started = self._clock()
+        timeout_s = request.routing.timeout_s or self._default_timeout_s
+        deadline = started + timeout_s
+
+        last_error: BaseException | None = None
+        last_candidate: Candidate | None = None
+
+        for index, candidate in enumerate(candidates):
+            last_candidate = candidate
+            model_id = candidate.model.id
+            provider = candidate.provider
+
+            if not await self._breaker_allow(provider, model_id):
+                self._record_skip(request_id, candidate, index, trace, "circuit_open")
+                continue
+
+            creds = await self._credentials.resolve(principal, provider)
+            if creds is None:
+                self._record_skip(request_id, candidate, index, trace, "credentials_missing")
+                continue
+
+            adapter = self._providers.get(provider)
+            if adapter is None:
+                self._record_adapter_missing(request_id, candidate, index, trace)
+                self._emit_fallback(request_id, candidates, index)
+                continue
+
+            emitted = False
+            last_error = None
+            for attempt in range(1, self._max_attempts + 1):
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    self._emit_completed(
+                        request_id=request_id,
+                        candidate=candidate,
+                        status="failed",
+                        latency_ms=self._elapsed_ms(started),
+                        error_code="timeout",
+                    )
+                    raise DeadlineExceededError(trace, last_error)
+
+                attempt_started = self._clock()
+                self._emit_started(request_id, candidate, index)
+                upstream = adapter.stream(request, creds, candidate.model.upstream_name)
+                usage: Usage | None = None
+                try:
+                    async with asyncio.timeout(remaining):
+                        async for chunk in upstream:
+                            if chunk.usage is not None:
+                                usage = chunk.usage
+                            if chunk.finish_reason is not None:
+                                emitted = True
+                                yield await self._finish_stream(
+                                    request=request,
+                                    request_id=request_id,
+                                    candidate=candidate,
+                                    chunk=chunk,
+                                    usage=usage,
+                                    trace=trace,
+                                    request_started=started,
+                                )
+                                return
+
+                            emitted = True
+                            yield chunk
+
+                    # An adapter that ends without a terminal chunk still needs
+                    # a final event carrying usage and cost.
+                    yield await self._finish_stream(
+                        request=request,
+                        request_id=request_id,
+                        candidate=candidate,
+                        chunk=None,
+                        usage=usage,
+                        trace=trace,
+                        request_started=started,
+                        finish_reason="stop",
+                    )
+                    return
+                except ProviderError as exc:
+                    last_error = exc
+                    latency_ms = self._elapsed_ms(attempt_started)
+                    code = error_code_for(exc)
+                    trace.append(
+                        FallbackAttempt(
+                            model=model_id,
+                            provider=provider,
+                            status="failed",
+                            error_code=code,
+                            latency_ms=latency_ms,
+                        )
+                    )
+                    self._emit_failed(request_id, candidate, index, latency_ms, code)
+
+                    if exc.retryable:
+                        await self._breaker_failure(provider, model_id)
+
+                    if isinstance(exc, ContentFilterError) or emitted:
+                        self._emit_completed(
+                            request_id=request_id,
+                            candidate=candidate,
+                            status="failed",
+                            latency_ms=self._elapsed_ms(started),
+                            error_code=code,
+                        )
+                        raise
+
+                    if deadline - self._clock() <= 0:
+                        self._emit_completed(
+                            request_id=request_id,
+                            candidate=candidate,
+                            status="failed",
+                            latency_ms=self._elapsed_ms(started),
+                            error_code="timeout",
+                        )
+                        raise DeadlineExceededError(trace, exc) from exc
+
+                    if exc.retryable and attempt < self._max_attempts:
+                        delay = self._retry_delay(exc, attempt)
+                        if deadline - self._clock() <= delay:
+                            self._emit_completed(
+                                request_id=request_id,
+                                candidate=candidate,
+                                status="failed",
+                                latency_ms=self._elapsed_ms(started),
+                                error_code="timeout",
+                            )
+                            raise DeadlineExceededError(trace, exc) from exc
+                        await self._sleep(delay)
+                        continue
+
+                    break
+                except TimeoutError as exc:
+                    latency_ms = self._elapsed_ms(attempt_started)
+                    trace.append(
+                        FallbackAttempt(
+                            model=model_id,
+                            provider=provider,
+                            status="failed",
+                            error_code="timeout",
+                            latency_ms=latency_ms,
+                        )
+                    )
+                    self._emit_failed(request_id, candidate, index, latency_ms, "timeout")
+                    self._emit_completed(
+                        request_id=request_id,
+                        candidate=candidate,
+                        status="failed",
+                        latency_ms=self._elapsed_ms(started),
+                        error_code="timeout",
+                    )
+                    raise DeadlineExceededError(trace, exc) from exc
+                finally:
+                    await upstream.aclose()
+
             self._emit_fallback(request_id, candidates, index)
 
         self._emit_completed(
@@ -371,6 +563,29 @@ class Executor:
         )
         return self._jitter() * computed
 
+    async def _breaker_allow(self, provider: str, model: str | None) -> bool:
+        """Ask the breaker, awaiting Redis-backed (async) implementations."""
+        if self._breaker is None:
+            return True
+        result: bool | Awaitable[bool] = self._breaker.allow(provider, model)
+        if inspect.isawaitable(result):
+            result = await result
+        return bool(result)
+
+    async def _breaker_success(self, provider: str, model: str | None) -> None:
+        if self._breaker is None:
+            return
+        result: Any = cast(Any, self._breaker.record_success)(provider, model)
+        if inspect.isawaitable(result):
+            await result
+
+    async def _breaker_failure(self, provider: str, model: str | None) -> None:
+        if self._breaker is None:
+            return
+        result: Any = cast(Any, self._breaker.record_failure)(provider, model)
+        if inspect.isawaitable(result):
+            await result
+
     def _price_for(self, candidate: Candidate) -> Price | None:
         if candidate.price is not None:
             return candidate.price
@@ -384,7 +599,7 @@ class Executor:
             return Cost()
         return calculate_cost(usage, price, image_count=_count_images(request))
 
-    def _build_response(
+    async def _build_response(
         self,
         *,
         request: UnifiedRequest,
@@ -399,8 +614,7 @@ class Executor:
         latency_ms = self._elapsed_ms(request_started)
         cost = self._cost_for(request, candidate, result.usage)
 
-        if self._breaker is not None:
-            self._breaker.record_success(provider, model_id)
+        await self._breaker_success(provider, model_id)
         if self._latency_stats is not None:
             self._latency_stats.record(model_id, latency_ms)
 
@@ -438,6 +652,74 @@ class Executor:
             latency_ms=latency_ms,
             fallback_trace=trace,
             finish_reason=result.finish_reason,
+        )
+
+    async def _finish_stream(
+        self,
+        *,
+        request: UnifiedRequest,
+        request_id: str,
+        candidate: Candidate,
+        chunk: StreamChunk | None,
+        usage: Usage | None,
+        trace: list[FallbackAttempt],
+        request_started: float,
+        finish_reason: FinishReason = "stop",
+    ) -> StreamChunk:
+        """Build the terminal stream chunk with usage, cost and trace."""
+        model_id = candidate.model.id
+        provider = candidate.provider
+        latency_ms = self._elapsed_ms(request_started)
+        final_usage = (
+            usage
+            or (chunk.usage if chunk is not None else None)
+            or Usage(input_tokens=0, output_tokens=0)
+        )
+        cost = self._cost_for(request, candidate, final_usage)
+
+        await self._breaker_success(provider, model_id)
+        if self._latency_stats is not None:
+            self._latency_stats.record(model_id, latency_ms)
+
+        trace.append(
+            FallbackAttempt(
+                model=model_id,
+                provider=provider,
+                status="success",
+                latency_ms=latency_ms,
+            )
+        )
+
+        event = AttemptEvent(
+            request_id=request_id,
+            model=model_id,
+            provider=provider,
+            status="succeeded",
+            latency_ms=latency_ms,
+            attempt_index=len(trace) - 1,
+            provider_response_id=chunk.id if chunk is not None else None,
+            usage=final_usage,
+            cost_usd=cost.total_usd,
+        )
+        for sink in self._event_sinks:
+            sink.attempt_succeeded(event)
+            sink.request_completed(event)
+
+        final = chunk or StreamChunk(
+            id=request_id,
+            model_used=model_id,
+            provider=provider,
+        )
+        return final.model_copy(
+            update={
+                "id": final.id or request_id,
+                "model_used": model_id,
+                "provider": provider,
+                "finish_reason": final.finish_reason or finish_reason,
+                "usage": final_usage,
+                "cost": cost,
+                "fallback_trace": list(trace),
+            }
         )
 
     def _record_skip(

@@ -42,10 +42,14 @@ Located at `gateway/app/routing/router.py`, this module defines the **`Router`**
    - `max_cost_usd`
    - circuit-breaker state
 4. **Ranks** the survivors via `_rank()` based on `RoutingStrategy`:
-   - `cheapest` → lowest estimated cost
-   - `lowest_latency` → lowest p50 latency
-   - `priority` → model priority then weight
-   - `explicit` → registry order (no re-sort)
+
+| Strategy | What it does | Performance note |
+|----------|-------------|------------------|
+| `explicit` (default) | Uses the exact model requested, then tries each fallback in order. For `"auto"`, keeps registry order. | Most predictable — you control the order. No re-sorting or extra lookups. |
+| `cheapest` | Sorts eligible candidates by estimated cost (USD), cheapest first. Models with no price go last. Ties broken by model ID. | Lowest cost, but ignores speed — the cheapest model might be slow. |
+| `lowest_latency` | Sorts by rolling p50 latency from `RollingLatencyStats` (per model). Models with no latency data go first (assumed fast), then by p50, then cost, then model ID. | Fastest responses, but may pick a model based on historical speed rather than quality. |
+| `priority` | Sorts by each model's `priority` and `weight` fields (higher = first), then model ID. | You control preference via model configuration — good for preferring specific providers or models regardless of cost/speed. |
+
 5. **Returns** `list[Candidate]` — or raises `NoEligibleModelError` with a map of model → reason if nothing passes.
 
 ## How they connect

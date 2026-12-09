@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from typing import Any, cast
 
 import httpx
@@ -159,7 +159,7 @@ class GeminiProvider(LLMProvider):
         req: UnifiedRequest,
         creds: Credentials,
         model: str,
-    ) -> AsyncIterator[StreamChunk]:
+    ) -> AsyncGenerator[StreamChunk, None]:
         """Run ``streamGenerateContent`` and yield unified chunks."""
         headers = self._headers(creds)
         body = self._build_body(req)
