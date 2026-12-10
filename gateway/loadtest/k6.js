@@ -71,10 +71,19 @@ const scenarios = {
 
 export const options = SMOKE
   ? {
-      vus: 1,
-      iterations: 1,
+      scenarios: {
+        smoke: {
+          executor: "shared-iterations",
+          vus: 1,
+          iterations: 1,
+          exec: "chat",
+        },
+      },
       thresholds: {
-        http_req_failed: ["rate<1"],
+        // A smoke run only proves the stack answers. Auth and quotas are not
+        // seeded, so any HTTP status is acceptable; only a transport failure
+        // fails the "server answered" check.
+        checks: ["rate>0"],
       },
     }
   : {
