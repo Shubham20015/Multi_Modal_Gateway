@@ -66,7 +66,14 @@ def schema(database_url: str) -> Iterator[None]:
         finally:
             await engine.dispose()
 
-    asyncio.run(create())
+    try:
+        asyncio.run(create())
+    except Exception as exc:  # pragma: no cover - environment guard
+        pytest.skip(
+            f"PostgreSQL is unreachable at {database_url!r}: {exc}. "
+            "Start the test container or set TEST_DATABASE_URL."
+        )
+
     yield
 
 
