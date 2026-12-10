@@ -27,34 +27,46 @@ from app.core.interfaces import (
 from app.db.session import get_session
 from app.providers.base import LLMProvider
 from app.routing.router import Router
+from app.services.budget import BudgetManager
+from app.services.cache import ResponseCache
 from app.services.executor import Executor
+from app.services.idempotency import IdempotencyStore
 from app.services.logging import RequestLogService
+from app.services.ratelimit import RateLimiter
 
 __all__ = [
     "AdminDep",
     "AdminPrincipalDep",
+    "BudgetManagerDep",
     "CircuitBreakerDep",
     "CredentialResolverDep",
     "ExecutorDep",
     "HttpClientDep",
+    "IdempotencyStoreDep",
     "LatencyStatsDep",
     "ModelRegistryDep",
     "PricingTableDep",
     "PrincipalDep",
     "ProvidersDep",
+    "RateLimiterDep",
     "RequestLogServiceDep",
+    "ResponseCacheDep",
     "RouterDep",
     "SessionDep",
     "SettingsDep",
+    "get_budget_manager",
     "get_circuit_breaker",
     "get_credential_resolver",
     "get_executor",
     "get_http_client",
+    "get_idempotency_store",
     "get_latency_stats",
     "get_model_registry",
     "get_pricing_table",
     "get_providers",
+    "get_rate_limiter",
     "get_request_log_service",
+    "get_response_cache",
     "get_router",
 ]
 
@@ -119,6 +131,29 @@ def get_http_client(request: Request) -> httpx.AsyncClient:
     return cast(httpx.AsyncClient, _state(request, "http_client"))
 
 
+def get_rate_limiter(request: Request) -> RateLimiter | None:
+    """Return the optional per-key rate limiter."""
+    return cast(RateLimiter | None, getattr(request.app.state, "rate_limiter", None))
+
+
+def get_budget_manager(request: Request) -> BudgetManager | None:
+    """Return the optional per-key budget manager."""
+    return cast(BudgetManager | None, getattr(request.app.state, "budget_manager", None))
+
+
+def get_idempotency_store(request: Request) -> IdempotencyStore | None:
+    """Return the optional idempotency store."""
+    return cast(
+        IdempotencyStore | None,
+        getattr(request.app.state, "idempotency_store", None),
+    )
+
+
+def get_response_cache(request: Request) -> ResponseCache | None:
+    """Return the optional exact-match response cache."""
+    return cast(ResponseCache | None, getattr(request.app.state, "response_cache", None))
+
+
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 PrincipalDep = Annotated[Principal, Depends(require_user)]
@@ -134,3 +169,7 @@ ExecutorDep = Annotated[Executor, Depends(get_executor)]
 RequestLogServiceDep = Annotated[RequestLogService, Depends(get_request_log_service)]
 HttpClientDep = Annotated[httpx.AsyncClient, Depends(get_http_client)]
 LatencyStatsDep = Annotated[LatencyStats | None, Depends(get_latency_stats)]
+RateLimiterDep = Annotated[RateLimiter | None, Depends(get_rate_limiter)]
+BudgetManagerDep = Annotated[BudgetManager | None, Depends(get_budget_manager)]
+IdempotencyStoreDep = Annotated[IdempotencyStore | None, Depends(get_idempotency_store)]
+ResponseCacheDep = Annotated[ResponseCache | None, Depends(get_response_cache)]

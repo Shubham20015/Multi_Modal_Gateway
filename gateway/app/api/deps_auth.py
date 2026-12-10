@@ -213,6 +213,7 @@ async def get_principal(
         org_id=str(org_id) if org_id is not None else None,
         allowed_models=allowed_models,
         requests_per_minute=key.requests_per_minute,
+        tokens_per_minute=key.tokens_per_minute,
         budget_usd=key.budget_usd,
     )
 

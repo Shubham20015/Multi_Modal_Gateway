@@ -1,7 +1,9 @@
 """FastAPI application factory and lifespan wiring."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 from fastapi import FastAPI
@@ -17,6 +19,7 @@ from app.api.admin import providers as admin_providers
 from app.api.admin import usage as admin_usage
 from app.api.errors import install_exception_handlers
 from app.core.config import Settings, get_settings
+from app.core.hardening import install_hardening
 from app.core.middleware import RequestIDMiddleware
 from app.db.health import router as readiness_router
 from app.db.repositories.pricing import DatabasePricingTable
@@ -27,10 +30,21 @@ from app.observability.logging import configure_logging, get_logger
 from app.observability.observers import MetricsObserver
 from app.providers.registry import available_providers, create_provider, load_builtin_providers
 from app.routing.circuit_breaker import InMemoryCircuitBreaker
+from app.routing.circuit_breaker_redis import RedisCircuitBreaker
+from app.routing.latency import RollingLatencyStats
 from app.routing.router import Router
+from app.services.budget import BudgetManager
+from app.services.budget_reconciliation import (
+    run_budget_reconciliation_loop,
+    stop_budget_reconciliation,
+)
+from app.services.cache import ResponseCache
 from app.services.credentials import DatabaseCredentialResolver, seed_platform_credentials
 from app.services.executor import Executor
+from app.services.idempotency import IdempotencyStore
 from app.services.logging import RequestLogService
+from app.services.ratelimit import RateLimiter
+from app.services.redis import close_redis, create_redis
 
 API_TITLE = "Multi-Modal LLM Gateway"
 API_VERSION = "0.1.0"
@@ -43,6 +57,7 @@ async def _initialize_services(
     settings: Settings,
     client: httpx.AsyncClient,
     factory: async_sessionmaker[AsyncSession],
+    redis: Any | None,
 ) -> None:
     """Seed reference data and build every long-lived service.
 
@@ -61,19 +76,74 @@ async def _initialize_services(
 
     encryption_keys = settings.master_encryption_key.get_secret_value()
     resolver = DatabaseCredentialResolver(factory, encryption_keys)
-    breaker = InMemoryCircuitBreaker()
+
+    local_breaker = InMemoryCircuitBreaker(
+        failure_threshold=settings.circuit_breaker_failure_threshold,
+        window_s=settings.circuit_breaker_window_s,
+        cooldown_s=settings.circuit_breaker_cooldown_s,
+    )
+    breaker: Any = local_breaker
+    if redis is not None:
+        breaker = RedisCircuitBreaker(
+            redis,
+            prefix=settings.circuit_breaker_key_prefix,
+            failure_threshold=settings.circuit_breaker_failure_threshold,
+            window_s=settings.circuit_breaker_window_s,
+            cooldown_s=settings.circuit_breaker_cooldown_s,
+            fallback=local_breaker,
+        )
+
+    latency = RollingLatencyStats(window_size=settings.latency_window_size)
     providers = {name: create_provider(name, client) for name in available_providers()}
-    router = Router(registry, pricing, breaker)
+    # Planning is synchronous, so it uses the in-memory breaker. The Redis
+    # breaker keeps that local fallback current; its authoritative shared state
+    # is enforced asynchronously by the executor before every attempt.
+    router = Router(registry, pricing, local_breaker, latency)
     executor = Executor(
         providers,
         resolver,
         pricing=pricing,
         breaker=breaker,
+        latency_stats=latency,
         event_sinks=[MetricsObserver()],
         default_timeout_s=settings.default_timeout_s,
     )
     log_service = RequestLogService(factory, store_prompts=settings.store_prompts)
     log_service.start()
+
+    rate_limiter: RateLimiter | None = None
+    if settings.rate_limit_enabled:
+        rate_limiter = RateLimiter(
+            redis,
+            prefix=settings.rate_limit_key_prefix,
+            fail_open=settings.rate_limit_fail_open,
+        )
+
+    budget_manager: BudgetManager | None = None
+    if settings.budget_enabled:
+        budget_manager = BudgetManager(
+            redis,
+            prefix=settings.budget_key_prefix,
+            default_daily_usd=settings.budget_daily_usd,
+            default_monthly_usd=settings.budget_monthly_usd,
+            alert_fraction=settings.budget_alert_fraction,
+        )
+
+    idempotency_store: IdempotencyStore | None = None
+    if settings.idempotency_enabled:
+        idempotency_store = IdempotencyStore(
+            redis,
+            prefix=settings.idempotency_key_prefix,
+            ttl_s=settings.idempotency_ttl_s,
+        )
+
+    response_cache: ResponseCache | None = None
+    if settings.response_cache_enabled:
+        response_cache = ResponseCache(
+            redis,
+            prefix=settings.response_cache_key_prefix,
+            ttl_s=settings.response_cache_ttl_s,
+        )
 
     app.state.model_registry = registry
     app.state.pricing_table = pricing
@@ -83,7 +153,11 @@ async def _initialize_services(
     app.state.router = router
     app.state.executor = executor
     app.state.request_log_service = log_service
-    app.state.latency_stats = None
+    app.state.latency_stats = latency
+    app.state.rate_limiter = rate_limiter
+    app.state.budget_manager = budget_manager
+    app.state.idempotency_store = idempotency_store
+    app.state.response_cache = response_cache
 
 
 @asynccontextmanager
@@ -101,8 +175,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         session_factory = create_session_factory(engine)
         app.state.session_factory = session_factory
 
+        redis = await create_redis(settings)
+        app.state.redis = redis
+        budget_reconciliation_task: asyncio.Task[None] | None = None
         try:
-            await _initialize_services(app, settings, client, session_factory)
+            await _initialize_services(app, settings, client, session_factory, redis)
+            budgets = getattr(app.state, "budget_manager", None)
+            if budgets is not None and settings.budget_reconciliation_interval_s > 0:
+                budget_reconciliation_task = asyncio.create_task(
+                    run_budget_reconciliation_loop(
+                        session_factory,
+                        budgets,
+                        settings.budget_reconciliation_interval_s,
+                    ),
+                    name="budget-reconciliation",
+                )
         except Exception as exc:
             # Startup stays alive so liveness checks keep working; readiness and
             # the service dependencies report the failure instead.
@@ -111,9 +198,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             yield
         finally:
+            await stop_budget_reconciliation(budget_reconciliation_task)
             log_service = getattr(app.state, "request_log_service", None)
             if isinstance(log_service, RequestLogService):
                 await log_service.stop()
+            await close_redis(redis)
             await engine.dispose()
 
 
@@ -135,6 +224,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = resolved
     app.add_middleware(RequestIDMiddleware)
     install_exception_handlers(app)
+    install_hardening(app, resolved)
 
     @app.get("/health", tags=["ops"])
     async def health() -> dict[str, str]:

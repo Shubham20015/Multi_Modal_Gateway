@@ -13,7 +13,7 @@ included in errors or log lines.
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass, fields, replace
 from typing import Any
 
@@ -187,7 +187,7 @@ class OpenAICompatibleProvider(LLMProvider):
         req: UnifiedRequest,
         creds: Credentials,
         model: str,
-    ) -> AsyncIterator[StreamChunk]:
+    ) -> AsyncGenerator[StreamChunk, None]:
         """Stream normalized chunks from the provider's SSE response."""
         config = self._config_for(creds)
         payload = self._payload(req, model, stream=True, config=config)

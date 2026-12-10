@@ -63,6 +63,7 @@ class Principal:
     org_id: str | None = None
     allowed_models: frozenset[str] | None = None
     requests_per_minute: int | None = None
+    tokens_per_minute: int | None = None
     budget_usd: Decimal | None = None
 
 

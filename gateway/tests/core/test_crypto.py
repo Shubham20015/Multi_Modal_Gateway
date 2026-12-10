@@ -123,6 +123,23 @@ def test_generate_api_key_without_secret_uses_salted_hash() -> None:
     assert verify_api_key(plaintext, hashed) is True
 
 
+def test_composite_secret_rotates_without_invalidating_old_keys() -> None:
+    old_secret = SERVER_SECRET
+    new_secret = SERVER_SECRET + "-rotated"
+    composite = f"{new_secret},{old_secret}"
+
+    old_key, _, old_hash = generate_api_key(old_secret)
+    new_key, _, new_hash = generate_api_key(composite)
+
+    # Existing keys keep verifying while both keys are deployed.
+    assert verify_api_key(old_key, old_hash, composite) is True
+    # New keys are hashed with the primary (first) key.
+    assert verify_api_key(new_key, new_hash, new_secret) is True
+    # Dropping the old key invalidates keys that still depend on it.
+    assert verify_api_key(old_key, old_hash, new_secret) is False
+    assert verify_api_key(new_key, new_hash, old_secret) is False
+
+
 def test_wrong_api_key_and_wrong_secret_are_rejected() -> None:
     plaintext, _, hashed = generate_api_key(SERVER_SECRET)
 

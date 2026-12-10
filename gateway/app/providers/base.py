@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -76,7 +76,7 @@ class LLMProvider(ABC):
         req: UnifiedRequest,
         creds: Credentials,
         model: str,
-    ) -> AsyncIterator[StreamChunk]:
+    ) -> AsyncGenerator[StreamChunk, None]:
         """Run a streaming completion, yielding unified chunks."""
 
     @abstractmethod
